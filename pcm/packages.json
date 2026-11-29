@@ -18,14 +18,14 @@
       },
       "versions": [
         {
-          "version": "1.4.0",
+          "version": "1.4.1",
           "status": "testing",
           "kicad_version": "10.0",
           "runtime": "swig",
-          "download_url": "https://github.com/sudo-atharva/kicad-myplugin/releases/download/v1.4.0/MyPlugin-1.4.0.zip",
-          "download_sha256": "9c9ff0926c9d62b1be1badd2e10c0c0e5d4760d20b17b91f5e9e37dbcb1ca06c",
-          "download_size": 262018,
-          "install_size": 616144
+          "download_url": "https://github.com/sudo-atharva/kicad-myplugin/releases/download/v1.4.1/MyPlugin-1.4.1.zip",
+          "download_sha256": "395cc05289419fe4d188030e9ef1f66490d20d6700742f53a9429ac431f0ba0c",
+          "download_size": 264412,
+          "install_size": 622125
         }
       ]
     }

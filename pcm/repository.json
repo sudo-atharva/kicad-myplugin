@@ -9,14 +9,14 @@
   },
   "packages": {
     "url": "https://raw.githubusercontent.com/sudo-atharva/kicad-myplugin/main/pcm/packages.json",
-    "sha256": "a6a215ec0051fb815809f4d18a87c89259aa7ec8c4b3adf98596e9983c0aee51",
-    "update_time_utc": "2026-11-24 16:33:42",
-    "update_timestamp": 1795538022
+    "sha256": "a84ab5400a94547788e70f79714fcda0f0eae9ad04b91f697ce82fe49feff807",
+    "update_time_utc": "2026-11-29 16:12:08",
+    "update_timestamp": 1795968728
   },
   "resources": {
     "url": "https://raw.githubusercontent.com/sudo-atharva/kicad-myplugin/main/pcm/resources.zip",
     "sha256": "4a28403a67bf6d5214bc0f09a3687e94917ade03bac98620f010060f996c50b2",
-    "update_time_utc": "2026-11-24 16:33:42",
-    "update_timestamp": 1795538022
+    "update_time_utc": "2026-11-29 16:12:08",
+    "update_timestamp": 1795968728
   }
 }

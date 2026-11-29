@@ -26,11 +26,6 @@ def power_trace(board, net, volts, amps, widen=True):
             if t.GetNetname() == net and t.GetClass() in ("PCB_TRACK", "PCB_ARC") and t.GetWidth() < w:
                 t.SetWidth(w)
                 n += 1
-    ds = board.GetDesignSettings()
-    ds.UseCustomTrackViaSize(False)
-    ds.SetTrackWidthIndex(0)      # index 0 = "use netclass width" for the interactive router
-    ds.SetViaSizeIndex(0)
-    ds.m_UseConnectedTrackWidth = False  # don't copy the width of the thin trace you start from
     return params, n
 
 
@@ -100,6 +95,7 @@ class PowerTrace(pcbnew.ActionPlugin):
             return
         dlg.Destroy()
         p, n = power_trace(board, *args)
+        ns_mod.reload_rules(board)
         pcbnew.Refresh()
         if p is None:
             wx.MessageBox("%s is signal level (<= %.1f A, <= 30 V): stays in Default." % (args[0], ns_mod.SIGNAL_A))

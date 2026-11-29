@@ -8,7 +8,7 @@ Vias:      largest standard via that fits the trace; barrel = 25 um plating, inn
 Toolbar button in PCB editor, or CLI (for scripting / testing):
   python net_setup.py board.kicad_pcb --set "+24V=24:3" --set "GND=0:3" [--oz 1] [--rise 10]
 """
-import json, math, os, re
+import json, math, os, re, tempfile
 import pcbnew
 
 PREFIX = "NS_"                      # classes this plugin owns; anything else is left alone
@@ -72,6 +72,10 @@ def guess(net):
     m = re.search(r"(\d+)V(\d*)", n)
     if m:
         return float(m.group(1) + ("." + m.group(2) if m.group(2) else "")), 1.0
+    if re.search(r"VBUS|VUSB", n):
+        return 5.0, 1.0
+    if re.match(r"^[/+]?(VIN|VCC|VDD|VBAT|VSYS|VOUT)", n):
+        return 3.3, 1.0
     return 3.3, 0.1
 
 
@@ -138,13 +142,30 @@ def apply(board, settings, rise_c=10, oz_outer=1.0, oz_inner=0.5, min_amps=MIN_A
             ns.SetNetclassPatternAssignment(re.sub(r"([*?\[\]])", r"[\1]", net), name)  # literal match
     ns.RecomputeEffectiveNetclasses()
     board.SynchronizeNetsAndNetClasses(True)
-    add_predefined_sizes(board.GetDesignSettings(), classes)
+    ds = board.GetDesignSettings()
+    add_predefined_sizes(ds, classes)
+    ds.UseCustomTrackViaSize(False)
+    ds.SetTrackWidthIndex(0)             # index 0 = "use netclass width" for the interactive router
+    ds.SetViaSizeIndex(0)
+    ds.m_UseConnectedTrackWidth = False  # don't copy the width of the thin trace you start from
 
     write_dru(dru, classes, no_via)
     json.dump({"rise_c": rise_c, "oz_outer": oz_outer, "oz_inner": oz_inner, "min_amps": min_amps,
                "nets": {k: list(unpack(v)) for k, v in settings.items()}}, open(store, "w"), indent=1)
     apply.no_via = sorted(no_via)
     return classes
+
+
+def reload_rules(board):
+    """Make the open PCB editor's router use the new netclasses and .kicad_dru now. It reads compiled DRC rules, which
+    KiCad otherwise rebuilds only when the board is opened. The DRC report is the one Python call that rebuilds them.
+    Inside KiCad only: outside the app KiCad stops with an assert (a board loaded there compiles its rules anyway)."""
+    fd, path = tempfile.mkstemp(suffix=".rpt")
+    os.close(fd)
+    try:
+        return bool(pcbnew.WriteDRCReport(board, path, pcbnew.EDA_UNITS_MM, False))
+    finally:
+        os.remove(path)
 
 
 def add_predefined_sizes(ds, classes):
@@ -334,6 +355,7 @@ class NetSetup(pcbnew.ActionPlugin):
         classes = apply(board, settings, num("rise_c", 10), num("oz_outer", 1), num("oz_inner", 0.5),
                         num("min_amps", MIN_AMPS))
         dlg.Destroy()
+        live = reload_rules(board)
         pcbnew.Refresh()
         thin = too_thin(board, classes)
         lines = []
@@ -349,7 +371,9 @@ class NetSetup(pcbnew.ActionPlugin):
         wx.MessageBox(msg + "\n\nDone:\n - netclasses created and nets assigned (Board Setup > Net Classes)\n"
                       " - widths/vias added to the track & via dropdowns on the toolbar\n"
                       " - DRC rules written to %s\n\nPress X to route: 'use netclass width' picks the right size per net."
-                      "\nSave the board to keep it." % os.path.basename(paths(board)[1]), "Net Setup")
+                      "\nSave the board to keep it." % os.path.basename(paths(board)[1])
+                      + ("" if live else "\n\nKiCad did not reload the rules: save, close and reopen the board "
+                                         "before routing."), "Net Setup")
 
 
 def _selfcheck():
@@ -360,6 +384,7 @@ def _selfcheck():
     assert track_width_mm(1, oz=2) < track_width_mm(1)
     assert clearance_mm(24) == 0.1 and clearance_mm(48) == 0.6 and clearance_mm(230) == 1.25
     assert abs(clearance_mm(600) - 3.0) < 1e-9
+    assert guess("VBUS") == (5.0, 1.0) and guess("/VIN") == (3.3, 1.0) and guess("D_P") == (3.3, 0.1)
     assert guess("+24V") == (24.0, 1.0) and guess("3V3") == (3.3, 1.0) and guess("GND.2")[0] == 0
     mins = {"width": 0.2, "clearance": 0.2, "via": 0.5, "drill": 0.3, "inner_layers": False}
     p = compute(24, 3, 10, 1, 0.5, mins)

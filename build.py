@@ -1,10 +1,18 @@
 """Build the KiCad PCM package: dist/MyPlugin-<version>.zip (metadata.json + plugins/ + resources/).
 Prints sha256/size for the official metadata repository submission."""
-import hashlib, json, os, zipfile
+import hashlib, json, os, re, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 meta = json.load(open(os.path.join(ROOT, "metadata.json"), encoding="utf-8"))
 version = meta["versions"][0]["version"]
+
+# every hub tool's icon must be in the package (1.4.0 shipped without pad_stretch.png)
+hub = open(os.path.join(ROOT, "plugins", "__init__.py"), encoding="utf-8").read()
+tools = re.findall(r'^    \("(\w+)", "', hub, re.M)
+missing = [t for t in tools if not os.path.isfile(os.path.join(ROOT, "plugins", "icons", t + ".png"))]
+if not tools or missing:
+    raise SystemExit("missing icons in plugins/icons: %s" % (missing or "no tools found"))
+
 os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
 out = os.path.join(ROOT, "dist", "MyPlugin-%s.zip" % version)
 

@@ -140,7 +140,10 @@ class Hub(object):
         self.dlg = wx.Dialog(None, title="MyPlugin", style=wx.DEFAULT_DIALOG_STYLE)
         grid = wx.FlexGridSizer(0, 3, 10, 18)
         for i, (icon, name, desc, _) in enumerate(TOOLS):
-            bmp = wx.Bitmap(os.path.join(ICONS, icon + ".png"), wx.BITMAP_TYPE_PNG)
+            png = os.path.join(ICONS, icon + ".png")
+            if not os.path.isfile(png):  # wx shows an error popup for a missing file
+                png = os.path.join(ICONS, "myplugin.png")
+            bmp = wx.Bitmap(png, wx.BITMAP_TYPE_PNG)
             btn = wx.BitmapButton(self.dlg, bitmap=bmp)
             btn.SetToolTip(desc)
             btn.Bind(wx.EVT_BUTTON, lambda e, i=i: self.pick(i))
