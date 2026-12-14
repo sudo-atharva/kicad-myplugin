@@ -69,6 +69,13 @@ assert "Display-v1" in project_git.git(root, "tag", "--list")
 # outputs go to a per-board folder
 assert kpaths.project_folder(d2, "03_Manufacturing", "bom").endswith(os.path.join("03_Manufacturing", "Display_v2"))
 assert kpaths.project_folder(main_file, "03_Manufacturing", "bom").endswith("03_Manufacturing")
+# stack preview: daughter's STEP hangs on the main board, 12 mm up, replaced (not doubled) on a second run
+for _ in range(2):
+    mf, step = boards.stack_preview(d2, 12)
+db = [f for f in pcbnew.LoadBoard(mf).GetFootprints() if f.GetReference() == "DB_Display"]
+assert len(db) == 1 and os.path.isfile(step), db
+mod = db[0].Models()[0]
+assert abs(mod.m_Offset.z - 12) < 1e-9 and mod.m_Filename.startswith("${KIPRJMOD}/"), (mod.m_Offset.z, mod.m_Filename)
 print(t)
 print(project_git.history(root))
 print("boards ok")

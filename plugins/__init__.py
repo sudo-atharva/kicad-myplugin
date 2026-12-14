@@ -109,7 +109,7 @@ TOOLS = [
      _tool("docs_pcbdraw", "PcbDrawDocs")),
     ("bom", "BOM + CPL Export", "Grouped BOM (CSV for JLCPCB, JSON for scripts) + pick-and-place into 03_Manufacturing.",
      _tool("bom_export", "BomExport")),
-    ("freecad", "FreeCAD (StepUp)", "Open in FreeCAD/KiCad StepUp and stay in sync both ways, no restarts.",
+    ("freecad", "FreeCAD (StepUp)", "Open in FreeCAD/KiCad StepUp, synced both ways; enclosure fit check, outline from the case, case in KiCad 3D.",
      _tool("freecad_stepup", "FreeCADStepUp")),
     ("easyeda", "LCSC / EasyEDA Part", "Type an LCSC number (C2040): footprint, symbol and 3D model into the project, placed.",
      _tool("easyeda_import", "EasyEdaImport")),

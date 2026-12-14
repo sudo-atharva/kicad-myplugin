@@ -7,6 +7,10 @@ Started by MyPlugin > FreeCAD (StepUp) with env MYPLUGIN_PCB=<board.kicad_pcb>, 
 - "Pull from KiCad": asks KiCad to save (IPC API), then reloads here
 - "Push part moves" / "Push outline": KiCad saves first, StepUp writes the board, KiCad reloads it (IPC revert)
   -> KiCad never has to be closed, FreeCAD never has to be restarted.
+- Enclosure: <board>_enclosure.FCStd next to the FreeCAD files holds the case plus a copy of the board stack
+  (refreshed on every reload) to model around; "Check fit" finds parts / daughter boards hitting the case or
+  closer than the clearance; "Board outline from case face" shrinks a picked floor face by the clearance and
+  pushes it as Edge.Cuts; "Show case in KiCad" puts the case in KiCad's 3D view (board-only footprint ENCLOSURE).
 KiCad StepUp is AGPL (https://github.com/easyw/kicadStepUpMod); this macro only calls it.
 """
 import os, subprocess, sys, time, atexit
@@ -16,12 +20,20 @@ from PySide import QtCore, QtGui
 PCB = os.environ.get("MYPLUGIN_PCB", "")
 KPY = os.environ.get("MYPLUGIN_KICAD_PY", "")
 TEST = os.environ.get("MYPLUGIN_TEST", "")
+PLUGIN_DIR = os.environ.get("MYPLUGIN_DIR") or os.path.dirname(os.path.abspath(globals().get("__file__", ".")))
+sys.path.insert(0, PLUGIN_DIR)
+BOARD_GROUP, CLASH_GROUP = "KiCad_Board", "Fit_Clashes"  # our objects in the enclosure document
 LOCK = PCB + ".fcbridge.lock"
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def log(msg):
     FreeCAD.Console.PrintMessage("[KiCad bridge] %s\n" % msg)
+
+
+def kicad_open():
+    """Is the board open in KiCad (its lock file exists)?"""
+    return os.path.exists(os.path.join(os.path.dirname(PCB), "~%s.lck" % os.path.basename(PCB)))
 
 
 def kicad(call):
@@ -90,10 +102,31 @@ class Bridge(QtCore.QObject):
             lay.addWidget(b)
         lay.addWidget(self.auto)
         lay.addWidget(self.status)
-        lay.addStretch(1)
         hint = QtGui.QLabel("Push part moves: select the moved 3D models first.")
         hint.setWordWrap(True)
         lay.addWidget(hint)
+
+        lay.addWidget(QtGui.QLabel("<b>Enclosure</b>"))
+        row = QtGui.QHBoxLayout()
+        row.addWidget(QtGui.QLabel("Clearance"))
+        self.clear = QtGui.QDoubleSpinBox()
+        self.clear.setRange(0, 20)
+        self.clear.setSingleStep(0.1)
+        self.clear.setDecimals(2)
+        self.clear.setValue(0.5)
+        self.clear.setSuffix(" mm")
+        row.addWidget(self.clear)
+        lay.addLayout(row)
+        for text, fn in (("Open enclosure (case + board copy)", self.open_enclosure),
+                         ("Check fit", self.check_fit),
+                         ("Board outline from selected case face", self.outline_from_face),
+                         ("Show case in KiCad 3D view", self.case_to_kicad)):
+            b = QtGui.QPushButton(text)
+            b.clicked.connect(fn)
+            lay.addWidget(b)
+        self.results = QtGui.QListWidget()
+        self.results.itemClicked.connect(self.show_finding)
+        lay.addWidget(self.results, 1)
         self.panel.setWidget(w)
         mw.addDockWidget(QtCore.Qt.RightDockWidgetArea, self.panel)
 
@@ -110,6 +143,8 @@ class Bridge(QtCore.QObject):
         self.doc = new[0] if new else (FreeCAD.ActiveDocument.Name if FreeCAD.ActiveDocument else None)
         self.mtime = self._mtime()
         self.say("loaded %s" % time.strftime("%H:%M:%S"))
+        if self.enc_doc():
+            self.copy_board()
 
     def reload(self):
         view = None
@@ -172,6 +207,208 @@ class Bridge(QtCore.QObject):
         ok, msg = kicad("revert")
         self.say("pushed; KiCad reloaded" if ok else "pushed; reload KiCad yourself (File > Revert): %s" % msg)
 
+    # ---------- enclosure
+    def enc_file(self):
+        return os.path.abspath(os.path.splitext(os.path.basename(PCB))[0] + "_enclosure.FCStd")  # cwd: FreeCAD files
+
+    def enc_doc(self):
+        want = os.path.normcase(self.enc_file())
+        for d in FreeCAD.listDocuments().values():
+            if d.FileName and os.path.normcase(os.path.abspath(d.FileName)) == want:
+                return d
+        return None
+
+    def board_doc(self):
+        return FreeCAD.getDocument(self.doc) if self.doc in FreeCAD.listDocuments() else None
+
+    def board_items(self):
+        import mcad_fit
+        b = self.board_doc()
+        return mcad_fit.board_parts(b, mcad_fit.refs_in_pcb(PCB)) if b else []
+
+    def open_enclosure(self):
+        d = self.enc_doc()
+        if not d:
+            f = self.enc_file()
+            if os.path.exists(f):
+                d = FreeCAD.openDocument(f)
+            else:
+                d = FreeCAD.newDocument(os.path.splitext(os.path.basename(f))[0])
+                d.saveAs(f)
+                self.say("new enclosure file: %s - model the case around the board copy, Ctrl+S to keep it"
+                         % os.path.basename(f))
+        self.copy_board()
+        FreeCADGui.ActiveDocument = FreeCADGui.getDocument(d.Name)
+        FreeCADGui.ActiveDocument.ActiveView.viewIsometric()
+        FreeCADGui.SendMsgToActiveView("ViewFit")
+
+    def copy_board(self):
+        """(Re)build the board stack copy in the enclosure document: one object per part, labelled by reference."""
+        d = self.enc_doc()
+        if not d:
+            return
+        g = d.getObject(BOARD_GROUP) or d.addObject("App::DocumentObjectGroup", BOARD_GROUP)
+        g.Label = "KiCad board (copy, refreshed from KiCad)"
+        for o in list(g.Group):
+            d.removeObject(o.Name)
+        self.copies = {}
+        for name, shape in self.board_items():
+            o = d.addObject("Part::Feature", "Brd")
+            o.Label = name
+            o.Shape = shape
+            g.addObject(o)
+            self.copies[name] = o.Name
+            v = getattr(o, "ViewObject", None)
+            if v:
+                v.ShapeColor = (0.1, 0.45, 0.15) if name == "PCB" else (0.25, 0.45, 0.85) if name.startswith("DB_") \
+                    else (0.55, 0.55, 0.55)
+        d.recompute()
+
+    def case_objects(self):
+        """Visible top-level solids of the enclosure document that are not ours (the case bodies)."""
+        d = self.enc_doc()
+        if not d:
+            return []
+        out = []
+        for o in d.RootObjects:
+            if o.Name in (BOARD_GROUP, CLASH_GROUP) or not hasattr(o, "Shape"):
+                continue
+            v = getattr(o, "ViewObject", None)
+            if v is not None and not v.Visibility:
+                continue
+            s = o.Shape
+            if not s.isNull() and (s.Solids or s.Shells):
+                out.append(o)
+        return out
+
+    def check_fit(self):
+        import mcad_fit
+        d = self.enc_doc()
+        if not d:
+            self.say("Open the enclosure first.")
+            return
+        case = [(o.Label, mcad_fit._global_shape(o)) for o in self.case_objects()]
+        if not case:
+            self.say("No visible case solid in %s yet." % os.path.basename(self.enc_file()))
+            return
+        items = self.board_items()
+        c = self.clear.value()
+        QtGui.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            found = mcad_fit.check(items, case, c)
+            daughters = [i for i in items if i[0].startswith("DB_")]
+            found += mcad_fit.check(daughters, [i for i in items if not i[0].startswith("DB_")], c)
+        finally:
+            QtGui.QApplication.restoreOverrideCursor()
+        g = d.getObject(CLASH_GROUP) or d.addObject("App::DocumentObjectGroup", CLASH_GROUP)
+        g.Label = "Fit clashes (red)"
+        for o in list(g.Group):
+            d.removeObject(o.Name)
+        self.results.clear()
+        lines = []
+        for f in found:
+            if f["kind"] == "clash":
+                text = "X  %s hits %s" % (f["a"], f["b"]) + (": %.2f mm3" % f["value"] if f["value"] else "")
+            else:
+                text = "!  %s is %.2f mm from %s (< %.2f)" % (f["a"], f["value"], f["b"], c)
+            lines.append(text)
+            it = QtGui.QListWidgetItem(text)
+            it.setData(QtCore.Qt.UserRole, (f["a"], f["b"]))
+            self.results.addItem(it)
+            if f.get("overlap") is not None and not f["overlap"].isNull():
+                o = d.addObject("Part::Feature", "Clash")
+                o.Label = "clash %s / %s" % (f["a"], f["b"])
+                o.Shape = f["overlap"]
+                g.addObject(o)
+                if getattr(o, "ViewObject", None):
+                    o.ViewObject.ShapeColor = (1.0, 0.0, 0.0)
+        d.recompute()
+        n_clash = sum(f["kind"] == "clash" for f in found)
+        summary = ("Fit OK: nothing hits the case, all gaps >= %.2f mm" % c) if not found else \
+            "%d collision(s), %d too close" % (n_clash, len(found) - n_clash)
+        report = os.path.splitext(self.enc_file())[0] + "_fit.txt"
+        with open(report, "w", encoding="utf-8") as fh:
+            fh.write("%s\n%s\nclearance %.2f mm\n%s\n\n%s\n" % (time.strftime("%Y-%m-%d %H:%M"), PCB, c, summary,
+                                                                  "\n".join(lines)))
+        self.say(summary + " (report: %s)" % os.path.basename(report))
+
+    def show_finding(self, item):
+        a, b = item.data(QtCore.Qt.UserRole)
+        d = self.enc_doc()
+        if not d:
+            return
+        FreeCADGui.Selection.clearSelection()
+        for name in (a, b):
+            o = d.getObject(getattr(self, "copies", {}).get(name, "")) or (d.getObjectsByLabel(name) or [None])[0]
+            if o:
+                FreeCADGui.Selection.addSelection(d.Name, o.Name)
+        FreeCADGui.ActiveDocument = FreeCADGui.getDocument(d.Name)
+        FreeCADGui.SendMsgToActiveView("ViewSelection")
+
+    def outline_from_face(self):
+        import mcad_fit, Part
+        picked = []
+        for s in FreeCADGui.Selection.getSelectionEx("", 0):  # top-level object + full path: global coordinates
+            for sub in s.SubElementNames:
+                shp = s.Object.getSubObject(sub)
+                if isinstance(shp, Part.Face):
+                    picked.append(shp)
+        if len(picked) != 1:
+            self.say("Select exactly one face: the inside floor of the case (where the board sits).")
+            return
+        b = self.board_doc()
+        sk = [o for o in (b.Objects if b else []) if o.TypeId == "Sketcher::SketchObject" and o.Label.startswith("PCB_Sketch")]
+        if not sk:
+            self.say("No PCB_Sketch in the board document - reload the board.")
+            return
+        try:
+            wire = mcad_fit.outline_wire(picked[0], self.clear.value())
+        except ValueError as e:
+            self.say(str(e))
+            return
+        n = mcad_fit.fill_sketch(sk[0], wire)
+        b.recompute()
+        bb = wire.BoundBox
+        if QtGui.QMessageBox.question(None, "Board outline", "New outline %.2f x %.2f mm (%d edges, %.2f mm inside the "
+                                      "case).\n\nPush it to KiCad now? In StepUp's dialog pick Edge.Cuts."
+                                      % (bb.XLength, bb.YLength, n, self.clear.value()),
+                                      QtGui.QMessageBox.Yes | QtGui.QMessageBox.No) != QtGui.QMessageBox.Yes:
+            self.say("Outline written to %s (not pushed)." % sk[0].Label)
+            return
+        FreeCAD.setActiveDocument(b.Name)
+        FreeCADGui.ActiveDocument = FreeCADGui.getDocument(b.Name)
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(b.Name, sk[0].Name)
+        self.push_outline()
+
+    def case_to_kicad(self):
+        import ImportGui
+        objs = self.case_objects()
+        b = self.board_doc()
+        pcb = [o for o in (b.Objects if b else []) if o.Label.startswith("Pcb") and hasattr(o, "Shape") and not o.Shape.isNull()]
+        if not objs or not pcb:
+            self.say("Need the enclosure open with a visible case, and the board loaded.")
+            return
+        step = os.path.splitext(self.enc_file())[0] + ".step"
+        ImportGui.export(objs, step)
+        bb = pcb[0].Shape.BoundBox
+        if kicad_open():
+            ok, msg = kicad("save")
+            if not ok:
+                self.say("KiCad has the board open but did not save (%s). Save/close it there, then retry." % msg)
+                return
+        self.ignore_until = time.time() + 6
+        r = subprocess.run([KPY, os.path.join(PLUGIN_DIR, "boards.py"), "enclosure", PCB, step,
+                            repr(bb.XMin), repr(bb.YMax), repr(bb.ZMax)],
+                           capture_output=True, text=True, timeout=120, creationflags=NOWIN)
+        if r.returncode != 0:
+            self.say("KiCad update failed: %s" % (r.stderr or r.stdout).strip()[-400:])
+            return
+        self.mtime = self._mtime()
+        reloaded = kicad("revert")[0] if kicad_open() else False
+        self.say("Case is in KiCad's 3D view (footprint ENCLOSURE; hide it there with View > unspecified models)"
+                 + ("" if reloaded or not kicad_open() else " - reload KiCad (File > Revert)"))
+
     def push_moved(self):
         self._push("PushMoved")
 
@@ -192,7 +429,11 @@ def main():
     atexit.register(lambda: os.path.exists(LOCK) and os.remove(LOCK))
     FreeCAD.__myplugin_bridge__ = Bridge()  # keep a reference alive
     FreeCAD.__myplugin_bridge__.load()
-    if TEST:  # automated check: screenshot then quit
+    script = os.environ.get("MYPLUGIN_TEST_SCRIPT")
+    if script:  # automated GUI test: runs with `bridge` defined, does its own checks and quits
+        QtCore.QTimer.singleShot(1500, lambda: exec(open(script, encoding="utf-8").read(),
+                                                    {"bridge": FreeCAD.__myplugin_bridge__, "__name__": "test"}))
+    elif TEST:  # automated check: screenshot then quit
         def shot():
             FreeCADGui.ActiveDocument.ActiveView.viewIsometric()
             FreeCADGui.SendMsgToActiveView("ViewFit")

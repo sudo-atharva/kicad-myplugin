@@ -77,7 +77,7 @@ def bridge_running(board_file):
 
 
 def launch(board_file, freecad):
-    env = dict(os.environ, MYPLUGIN_PCB=board_file, MYPLUGIN_KICAD_PY=kpaths.kicad_python())
+    env = dict(os.environ, MYPLUGIN_PCB=board_file, MYPLUGIN_KICAD_PY=kpaths.kicad_python(), MYPLUGIN_DIR=HERE)
     board_dir = os.path.dirname(os.path.abspath(board_file))
     fc_dir = os.path.join(board_dir, "..", "07_FreeCAD")  # project layout: FreeCAD files live in 07_FreeCAD/
     subprocess.Popen([freecad, MACRO], cwd=os.path.abspath(fc_dir if os.path.isdir(fc_dir) else board_dir), env=env)

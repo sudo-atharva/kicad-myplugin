@@ -17,6 +17,7 @@ CLI (KiCad's python):
   boards.py refresh  <daughter.kicad_pcb>              redraw the main board's outline from its file
   boards.py tree     <board.kicad_pcb>                 boards and versions of the project
   boards.py stack    <daughter.kicad_pcb> [mm]         show it on its main board in 3D, mm above the main board
+  boards.py enclosure <board.kicad_pcb> <case.step> <fc_xmin> <fc_ymax> <fc_ztop>   case in KiCad's 3D view
 """
 import json, os, re, shutil, sys, uuid
 
@@ -279,6 +280,55 @@ def daughter_entry(board_file):
     return root, name, ver, v
 
 
+def attach_model(board_file, ref, value, step, offset_mm, board=None):
+    """Hang `step` on the board as the 3D model of a board-only footprint `ref` at (0, 0) (no pads, not in BOM /
+    placement files), replacing an earlier one. offset_mm: the model offset (x, y, z), KiCad's 3D convention
+    (y up, z from the board top). Saves the file unless `board` (already loaded) is given."""
+    import pcbnew
+    own = board is None
+    board = board or pcbnew.LoadBoard(board_file)
+    for fp in list(board.GetFootprints()):
+        if fp.GetReference() == ref:
+            board.Remove(fp)
+    fp = pcbnew.FOOTPRINT(board)
+    fp.SetReference(ref)
+    fp.SetValue(value)
+    fp.Reference().SetVisible(False)
+    fp.Value().SetVisible(False)
+    fp.SetAttributes(pcbnew.FP_BOARD_ONLY | pcbnew.FP_EXCLUDE_FROM_BOM | pcbnew.FP_EXCLUDE_FROM_POS_FILES)
+    m = pcbnew.FP_3DMODEL()
+    try:
+        m.m_Filename = "${KIPRJMOD}/" + os.path.relpath(step, os.path.dirname(os.path.abspath(board_file))).replace("\\", "/")
+    except ValueError:  # other drive: keep the absolute path
+        m.m_Filename = step.replace("\\", "/")
+    m.m_Offset = pcbnew.VECTOR3D(*[float(v) for v in offset_mm])
+    fp.Models().push_back(m)
+    board.Add(fp)
+    fp.SetPosition(pcbnew.VECTOR2I(0, 0))
+    if own:
+        pcbnew.SaveBoard(board_file, board)
+    return fp
+
+
+def enclosure_model(board_file, step, fc_xmin, fc_ymax, fc_ztop):
+    """Show an enclosure STEP (FreeCAD coordinates of a KiCad StepUp board) in KiCad's 3D view. The board's corner
+    (left, top) and top surface in FreeCAD are fc_xmin, fc_ymax, fc_ztop; KiCad's Edge.Cuts give the same corner,
+    which fixes the offset whatever origin StepUp used."""
+    import pcbnew
+    board = pcbnew.LoadBoard(board_file)
+    poly = pcbnew.SHAPE_POLY_SET()
+    if not board.GetBoardPolygonOutlines(poly, False) or poly.OutlineCount() == 0:
+        raise RuntimeError("The board has no closed Edge.Cuts outline.")
+    bb = poly.BBox()
+    kx, ky = pcbnew.ToMM(bb.GetX()), pcbnew.ToMM(bb.GetY())
+    # FreeCAD (x, y) -> KiCad (x - dx, dy - y); a model at footprint (0,0) with offset o shows point p at
+    # KiCad (p.x + o.x, -(p.y + o.y)), so o = (-dx, -dy)
+    dx, dy = fc_xmin - kx, fc_ymax + ky
+    attach_model(board_file, "ENCLOSURE", "Enclosure (3D view only)", step, (-dx, -dy, -fc_ztop), board)
+    pcbnew.SaveBoard(board_file, board)
+    return dx, dy
+
+
 def stack_preview(board_file, height_mm):
     """Show this daughter board on its main board in 3D: export it as STEP (KiCad's exporter, board origin) and put
     it on the main board as a 3D model, `height_mm` above the main board's top (standoff height). The model hangs on
@@ -297,24 +347,7 @@ def stack_preview(board_file, height_mm):
                        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if not os.path.isfile(step):
         raise RuntimeError("STEP export failed:\n%s" % (r.stderr or r.stdout).strip()[-1500:])
-    main = pcbnew.LoadBoard(main_file)
-    ref = "DB_%s" % name
-    for fp in list(main.GetFootprints()):
-        if fp.GetReference() == ref:
-            main.Remove(fp)
-    fp = pcbnew.FOOTPRINT(main)
-    fp.SetReference(ref)
-    fp.SetValue("%s v%d (3D stack preview)" % (name, ver))
-    fp.Reference().SetVisible(False)
-    fp.Value().SetVisible(False)
-    fp.SetAttributes(pcbnew.FP_BOARD_ONLY | pcbnew.FP_EXCLUDE_FROM_BOM | pcbnew.FP_EXCLUDE_FROM_POS_FILES)
-    m = pcbnew.FP_3DMODEL()
-    m.m_Filename = "${KIPRJMOD}/" + os.path.relpath(step, os.path.dirname(main_file)).replace("\\", "/")
-    m.m_Offset = pcbnew.VECTOR3D(0, 0, float(height_mm))
-    fp.Models().push_back(m)
-    main.Add(fp)
-    fp.SetPosition(pcbnew.VECTOR2I(0, 0))  # both boards use the same coordinates, so origin to origin
-    pcbnew.SaveBoard(main_file, main)
+    attach_model(main_file, "DB_%s" % name, "%s v%d (3D stack preview)" % (name, ver), step, (0, 0, float(height_mm)))
     return main_file, step
 
 
@@ -331,5 +364,7 @@ if __name__ == "__main__":
         print(refresh_outline(f))
     elif cmd == "stack":
         print(stack_preview(f, float(sys.argv[3]) if len(sys.argv) > 3 else 10))
+    elif cmd == "enclosure":
+        print(enclosure_model(f, os.path.abspath(sys.argv[3]), *[float(v) for v in sys.argv[4:7]]))
     elif cmd == "tree":
         print(tree(project_root(f)))
